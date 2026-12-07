@@ -66,6 +66,10 @@ export interface RadarRow {
   chain_mult: number;
   effective_multiple: number;
   conviction: 'High' | 'Medium' | 'Speculative';
+  model_confidence: 'High' | 'Medium' | 'Low';
+  dispersion_ratio: number;
+  airdrop_yield_pct: number;
+  dilution_risk: 'Low' | 'Medium' | 'High';
   catalyst_signal: string;
   est_capital: string;
   est_horizon: string;
@@ -89,7 +93,7 @@ export interface RadarPayload {
   chains: string[];
   rows: RadarRow[];
   live_peers: PeerComp[];
-  live_peers_summary: { category: string; count: number; median_multiple: number }[];
+  live_peers_summary: { category: string; count: number; p25: number; median_multiple: number; p75: number; dispersion: number }[];
 }
 
 const EXCLUDED_CATEGORIES = new Set([
@@ -302,17 +306,26 @@ export function buildRadar(snapshot: Snapshot): { board: RadarRow[]; radar: Rada
   }
   livePeersAll.sort((a, b) => b.mcap_usd - a.mcap_usd || a.slug.localeCompare(b.slug));
 
-  const catStatsMap = new Map<string, { p25: number; p50: number; p75: number; count: number }>();
+  const catStatsMap = new Map<string, { p25: number; p50: number; p75: number; count: number; dispersion: number }>();
   for (const [cat, peers] of catPeers.entries()) {
     peers.sort((a, b) => b.tvl_usd - a.tvl_usd);
-    const vals = peers.map((x) => x.multiple);
+    const rawVals = peers.map((x) => x.multiple);
+    // Winsorize extreme category outliers using IQR bounds before computing medians
+    const q1 = quantile(rawVals, 0.25);
+    const q3 = quantile(rawVals, 0.75);
+    const iqr = Math.max(0.05, q3 - q1);
+    const vals = rawVals.map((v) => clamp(v, Math.max(0.03, q1 - 1.5 * iqr), Math.min(3.0, q3 + 1.5 * iqr)));
     const n = peers.length;
     const shrink = (raw: number, prior: number) => round4((n * raw + 3 * prior) / (n + 3));
+    const p25 = shrink(quantile(vals, 0.25), globalP25);
+    const p50 = shrink(quantile(vals, 0.5), globalMedian);
+    const p75 = shrink(quantile(vals, 0.75), globalP75);
     catStatsMap.set(cat, {
-      p25: shrink(quantile(vals, 0.25), globalP25),
-      p50: shrink(quantile(vals, 0.5), globalMedian),
-      p75: shrink(quantile(vals, 0.75), globalP75),
+      p25,
+      p50,
+      p75,
       count: n,
+      dispersion: round4(p75 / Math.max(0.03, p25)),
     });
   }
 
@@ -337,6 +350,7 @@ export function buildRadar(snapshot: Snapshot): { board: RadarRow[]; radar: Rada
     const peerMultiple = catInfo ? catInfo.p50 : globalMedian;
     const peerP75 = catInfo ? catInfo.p75 : globalP75;
     const peerCount = catInfo ? catInfo.count : 0;
+    const dispersionRatio = catInfo ? catInfo.dispersion : round4(globalP75 / Math.max(0.03, globalP25));
 
     const chg = p.change_7d ?? 0;
     const momentumMult = round4(clamp(1 + chg / 100, 0.8, 1.35));
@@ -346,8 +360,15 @@ export function buildRadar(snapshot: Snapshot): { board: RadarRow[]; radar: Rada
     const factor = momentumMult * maturityMult * chainMult;
     const effectiveMultiple = round4(peerMultiple * factor);
     const impliedValue = Math.max(100_000, Math.round(p.tvl_usd * effectiveMultiple));
-    const bearValue = Math.max(50_000, Math.round(p.tvl_usd * peerP25 * factor));
+    const bearDrawdownHaircut = chg <= -10 ? 0.85 : 1.0;
+    const bearValue = Math.max(50_000, Math.round(p.tvl_usd * peerP25 * factor * bearDrawdownHaircut));
     const bullValue = Math.max(impliedValue, Math.round(p.tvl_usd * peerP75 * factor));
+
+    const modelConfidence: 'High' | 'Medium' | 'Low' =
+      peerCount >= 5 && dispersionRatio <= 3.2 ? 'High' : peerCount >= 2 ? 'Medium' : 'Low';
+    const airdropYieldPct = Math.round(clamp(((impliedValue * 0.075) / Math.max(1, p.tvl_usd)) * 100, 0.1, 45.0) * 10) / 10;
+    const dilutionRisk: 'Low' | 'Medium' | 'High' =
+      chg >= 20 || p.tvl_usd >= 500_000_000 ? 'High' : chg >= 8 || p.tvl_usd >= 100_000_000 ? 'Medium' : 'Low';
 
     const conviction: 'High' | 'Medium' | 'Speculative' =
       tier === 'watchlist' && ageDays >= 180
@@ -382,6 +403,10 @@ export function buildRadar(snapshot: Snapshot): { board: RadarRow[]; radar: Rada
       chain_mult: chainMult,
       effective_multiple: effectiveMultiple,
       conviction,
+      model_confidence: modelConfidence,
+      dispersion_ratio: dispersionRatio,
+      airdrop_yield_pct: airdropYieldPct,
+      dilution_risk: dilutionRisk,
       catalyst_signal: deriveCatalyst(p, ageDays, tier),
       est_capital: estCapital,
       est_horizon: estHorizon,
@@ -417,7 +442,14 @@ export function buildRadar(snapshot: Snapshot): { board: RadarRow[]; radar: Rada
     .map(([c]) => c);
 
   const livePeersSummary = [...catStatsMap.entries()]
-    .map(([category, info]) => ({ category, count: info.count, median_multiple: info.p50 }))
+    .map(([category, info]) => ({
+      category,
+      count: info.count,
+      p25: info.p25,
+      median_multiple: info.p50,
+      p75: info.p75,
+      dispersion: info.dispersion,
+    }))
     .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category));
 
   const radar: RadarPayload = {

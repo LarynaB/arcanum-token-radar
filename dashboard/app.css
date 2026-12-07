@@ -455,3 +455,44 @@ tbody td { padding: 7px 10px; vertical-align: middle; }
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* v3 upgrades: clickable scatter, benchmark bars, valuation whisker, copy button */
+.scatter-dot { cursor: pointer; transition: r 0.12s ease; }
+.scatter-dot:hover { stroke: #e8effa; stroke-width: 1.5; }
+.mini-tab {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 10px;
+  font-family: var(--mono);
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.mini-tab.active { background: var(--cyan-soft); border-color: var(--cyan); color: var(--cyan); font-weight: 600; }
+.bench-bars { display: flex; flex-direction: column; gap: 6px; padding: 4px 0; }
+.bench-row { display: grid; grid-template-columns: 145px 1fr 44px; align-items: center; gap: 8px; font-size: 11px; }
+.bench-cat { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bench-n { color: var(--dim); font-family: var(--mono); font-size: 10px; }
+.bench-track { height: 7px; background: var(--bg); border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
+.bench-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--emerald)); border-radius: 99px; }
+.bench-val { font-family: var(--mono); color: var(--emerald); text-align: right; font-weight: 600; }
+.range-whisker { margin-bottom: 12px; }
+.range-track { position: relative; height: 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 99px; margin-bottom: 6px; }
+.range-fill { height: 100%; background: linear-gradient(90deg, var(--amber), var(--emerald)); border-radius: 99px; }
+.range-pin { position: absolute; top: -3px; width: 10px; height: 10px; border-radius: 50%; background: var(--emerald); border: 2px solid var(--bg); transform: translateX(-50%); }
+.section-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.copy-btn {
+  background: var(--surface-2);
+  border: 1px solid var(--border-hi);
+  color: var(--cyan);
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.copy-btn:hover { background: var(--cyan-soft); }
+.bench-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+.bench-pill { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 11px; display: flex; flex-direction: column; gap: 2px; }
+.bench-pill span { font-family: var(--mono); font-size: 10px; color: var(--muted); }

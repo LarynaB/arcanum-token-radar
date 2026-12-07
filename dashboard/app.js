@@ -8,6 +8,7 @@
 
   const state = {
     view: 'radar', // radar | live_peers
+    chartMode: 'scatter', // scatter | benchmarks
     search: '',
     tier: 'all', // all | watchlist | early_radar
     category: 'all',
@@ -96,8 +97,8 @@
         const cx = sx(r.tvl_usd).toFixed(1);
         const cy = sy(r.implied_value_usd).toFixed(1);
         const fill = r.tier === 'watchlist' ? '#38bdf8' : '#fbbf24';
-        const rad = r.slug === state.selectedSlug ? 5 : r.tier === 'watchlist' ? 3.5 : 2.3;
-        return `<circle cx="${cx}" cy="${cy}" r="${rad}" fill="${fill}" fill-opacity="0.82"><title>${esc(r.name)}: TVL ${fmtUsd(r.tvl_usd)} -> Implied ${fmtUsd(r.implied_value_usd)}</title></circle>`;
+        const rad = r.slug === state.selectedSlug ? 5.2 : r.tier === 'watchlist' ? 3.6 : 2.4;
+        return `<circle class="scatter-dot" data-dot-slug="${esc(r.slug)}" cx="${cx}" cy="${cy}" r="${rad}" fill="${fill}" fill-opacity="0.85"><title>${esc(r.name)}: TVL ${fmtUsd(r.tvl_usd)} -> Implied ${fmtUsd(r.implied_value_usd)} (click to inspect)</title></circle>`;
       })
       .join('');
 
@@ -113,6 +114,42 @@
         <text x="4" y="${H - padB}" fill="#5d7193" font-size="9" font-family="monospace">$1M</text>
         ${dots}
       </svg>`;
+  }
+
+  function renderBenchmarksSvg() {
+    const top = (data.live_peers_summary || []).slice(0, 6);
+    const maxM = Math.max(0.5, ...top.map((c) => c.p75 || c.median_multiple));
+    return `
+      <div class="bench-bars">
+        ${top
+          .map((c) => {
+            const pct = Math.max(6, Math.min(100, Math.round((c.median_multiple / maxM) * 100)));
+            return `<div class="bench-row">
+              <span class="bench-cat">${esc(c.category)} <span class="bench-n">(n=${c.count})</span></span>
+              <div class="bench-track"><div class="bench-fill" style="width:${pct}%"></div></div>
+              <span class="bench-val">${c.median_multiple.toFixed(2)}x</span>
+            </div>`;
+          })
+          .join('')}
+      </div>`;
+  }
+
+  function renderRangeSvg(row) {
+    const lo = Math.max(1, row.bear_value_usd);
+    const hi = Math.max(lo + 1, row.bull_value_usd);
+    const pct = Math.max(8, Math.min(92, Math.round(((row.implied_value_usd - lo) / (hi - lo)) * 100)));
+    return `
+      <div class="range-whisker">
+        <div class="range-track">
+          <div class="range-fill" style="width:${pct}%"></div>
+          <div class="range-pin" style="left:${pct}%"></div>
+        </div>
+        <div class="range-bar-card">
+          <span>Bear (P25): <strong>${fmtUsd(row.bear_value_usd)}</strong></span>
+          <span style="color:var(--emerald)">Base (P50): <strong>${fmtUsd(row.implied_value_usd)}</strong></span>
+          <span>Bull (P75): <strong>${fmtUsd(row.bull_value_usd)}</strong></span>
+        </div>
+      </div>`;
   }
 
   function renderDetail(row) {
@@ -161,7 +198,7 @@
           <button class="close-btn" data-action="close-detail">Close</button>
         </div>
 
-        <div class="section-label">Empirical Valuation Waterfall (Peer-Multiple Model)</div>
+        <div class="section-label">Empirical Valuation Waterfall · Confidence: ${esc(row.model_confidence || 'Medium')} (n=${row.peer_count}, P75/P25=${(row.dispersion_ratio || 1).toFixed(1)}x)</div>
         <div class="waterfall">
           <div class="wf-box"><div class="wf-k">TVL</div><div class="wf-v">${fmtUsd(row.tvl_usd)}</div></div>
           <div class="wf-box"><div class="wf-k">Peer P50</div><div class="wf-v">${row.peer_multiple.toFixed(2)}x</div></div>
@@ -169,13 +206,12 @@
           <div class="wf-box"><div class="wf-k">Age × Chain</div><div class="wf-v">${(row.maturity_mult * row.chain_mult).toFixed(2)}x</div></div>
           <div class="wf-box"><div class="wf-k">Implied FDV</div><div class="wf-v" style="color:var(--emerald)">${fmtUsd(row.implied_value_usd)}</div></div>
         </div>
-        <div class="range-bar-card">
-          <span>Bear (P25): <strong>${fmtUsd(row.bear_value_usd)}</strong></span>
-          <span style="color:var(--emerald)">Base (P50): <strong>${fmtUsd(row.implied_value_usd)}</strong></span>
-          <span>Bull (P75): <strong>${fmtUsd(row.bull_value_usd)}</strong></span>
-        </div>
+        ${renderRangeSvg(row)}
 
-        <div class="section-label">Actionable Farm Plan (${esc(row.est_capital)} · ${esc(row.est_horizon)})</div>
+        <div class="section-row">
+          <div class="section-label">Actionable Farm Plan (${esc(row.est_capital)} · ${esc(row.est_horizon)} · Dilution: ${esc(row.dilution_risk || 'Medium')} · Est. 7.5% Pool: ~${(row.airdrop_yield_pct || 0).toFixed(1)}%)</div>
+          <button class="copy-btn" data-action="copy-plan">Copy Plan</button>
+        </div>
         <div class="step-list">${stepsHtml}</div>
 
         <div class="section-label">Live-Token Category Peers (${esc(row.category)})</div>
@@ -192,7 +228,14 @@
       }
       return true;
     });
+    const benchStrip = (data.live_peers_summary || [])
+      .slice(0, 6)
+      .map(
+        (c) => `<div class="bench-pill"><strong>${esc(c.category)}</strong> <span>P25 ${(c.p25 || 0).toFixed(2)}x · P50 ${c.median_multiple.toFixed(2)}x · P75 ${(c.p75 || 0).toFixed(2)}x (n=${c.count})</span></div>`,
+      )
+      .join('');
     return `
+      <div class="bench-strip">${benchStrip}</div>
       <div class="board-card">
         <table>
           <thead>
@@ -306,13 +349,13 @@
         </div>
         <div class="chart-card">
           <div class="chart-head">
-            <span class="chart-title">Log TVL vs. Implied FDV (${rows.length} Pre-Token Protocols)</span>
+            <span class="chart-title">${state.chartMode === 'scatter' ? `Log TVL vs. Implied FDV (${rows.length} Pre-Token)` : 'Live-Token Category Benchmarks (Median MCap/TVL)'}</span>
             <div class="chart-legend">
-              <span><i class="dot" style="background:#38bdf8"></i>Watchlist</span>
-              <span><i class="dot" style="background:#fbbf24"></i>Early Radar</span>
+              <button class="mini-tab ${state.chartMode === 'scatter' ? 'active' : ''}" data-chart="scatter">Scatter</button>
+              <button class="mini-tab ${state.chartMode === 'benchmarks' ? 'active' : ''}" data-chart="benchmarks">Benchmarks</button>
             </div>
           </div>
-          ${renderScatterSvg(rows)}
+          ${state.chartMode === 'scatter' ? renderScatterSvg(rows) : renderBenchmarksSvg()}
         </div>
       </section>
 
@@ -432,6 +475,26 @@
         render();
       });
     });
+    root.querySelectorAll('[data-chart]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.chartMode = btn.getAttribute('data-chart');
+        render();
+      });
+    });
+    root.querySelectorAll('[data-dot-slug]').forEach((dot) => {
+      dot.addEventListener('click', () => {
+        state.selectedSlug = dot.getAttribute('data-dot-slug');
+        render();
+      });
+    });
+    const copyBtn = root.querySelector('[data-action="copy-plan"]');
+    if (copyBtn && selected) {
+      copyBtn.addEventListener('click', () => {
+        const txt = `${selected.name} (${selected.category}) — Implied FDV ${fmtUsd(selected.implied_value_usd)}\n` + selected.farm_steps.map((s, i) => `${i + 1}. ${s}`).join('\n');
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).catch(() => {});
+        copyBtn.textContent = 'Copied ✓';
+      });
+    }
     const closeBtn = root.querySelector('[data-action="close-detail"]');
     if (closeBtn) {
       closeBtn.addEventListener('click', () => {
