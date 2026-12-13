@@ -304,7 +304,7 @@
           <td class="num">${fmtUsd(r.tvl_usd)}</td>
           <td class="num ${chgCls}">${fmtPct(r.change_7d)}</td>
           <td class="num">${r.effective_multiple.toFixed(2)}x</td>
-          <td><span class="badge ${convCls}">${r.conviction}</span></td>
+          <td class="num"><span class="badge ${convCls}">${r.tge_readiness ?? 50}</span></td>
           <td class="proto-meta">${esc(r.est_capital)} · ${esc(r.est_horizon)}</td>
         </tr>`;
       })
@@ -319,8 +319,9 @@
         </div>
         <div class="meta-pills">
           <span class="pill">Snapshot <strong>${esc(data.as_of)}</strong></span>
-          <span class="pill">Floor <strong>${fmtUsd(data.floor_usd)}</strong></span>
-          <span class="pill">Peer P50 <strong>${data.global_median_multiple.toFixed(2)}x</strong></span>
+          <span class="pill">LOO-CV Err <strong>${data.calibration ? `${data.calibration.median_error_ratio.toFixed(2)}x` : '—'}</strong></span>
+          <span class="pill">Rank ρ <strong>${data.calibration ? data.calibration.rank_corr.toFixed(3) : '—'}</strong></span>
+          <span class="pill">Accounting <strong>${data.accounting ? `${data.accounting.total} → ${data.accounting.live_peers} live + ${data.accounting.pre_token_total} pre` : data.total_protocols}</strong></span>
         </div>
       </header>
 
@@ -342,9 +343,9 @@
             <div class="kpi-sub">${fastest ? `${esc(fastest.name)} (${fmtUsd(fastest.tvl_usd)} TVL)` : 'No data'}</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Live-Token Separation</div>
-            <div class="kpi-val">${data.live_token_count}</div>
-            <div class="kpi-sub">Live tokens separated &amp; used as valuation comps</div>
+            <div class="kpi-label">LOO-CV Calibration (${data.calibration?.loocv_n ?? data.live_token_count} Peers)</div>
+            <div class="kpi-val" style="color:var(--emerald)">${data.calibration ? `${data.calibration.median_error_ratio.toFixed(2)}x` : '—'}</div>
+            <div class="kpi-sub">Within 2x: ${data.calibration?.within_2x_pct ?? 0}% · Rank ρ: ${data.calibration?.rank_corr ?? 0}</div>
           </div>
         </div>
         <div class="chart-card">
@@ -402,7 +403,7 @@
                       <th class="num ${sortCls('tvl_usd')}" data-sort="tvl_usd">TVL${sortArrow('tvl_usd')}</th>
                       <th class="num ${sortCls('change_7d')}" data-sort="change_7d">7d TVL${sortArrow('change_7d')}</th>
                       <th class="num ${sortCls('effective_multiple')}" data-sort="effective_multiple">Eff. Mult${sortArrow('effective_multiple')}</th>
-                      <th>Conviction</th>
+                      <th class="num ${sortCls('tge_readiness')}" data-sort="tge_readiness">TGE Score${sortArrow('tge_readiness')}</th>
                       <th>Farm Budget</th>
                     </tr>
                   </thead>

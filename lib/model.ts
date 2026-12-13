@@ -66,6 +66,7 @@ export interface RadarRow {
   chain_mult: number;
   effective_multiple: number;
   conviction: 'High' | 'Medium' | 'Speculative';
+  tge_readiness: number;
   model_confidence: 'High' | 'Medium' | 'Low';
   dispersion_ratio: number;
   airdrop_yield_pct: number;
@@ -94,6 +95,21 @@ export interface RadarPayload {
   rows: RadarRow[];
   live_peers: PeerComp[];
   live_peers_summary: { category: string; count: number; p25: number; median_multiple: number; p75: number; dispersion: number }[];
+  calibration: {
+    loocv_n: number;
+    median_error_ratio: number;
+    within_2x_pct: number;
+    within_3x_pct: number;
+    rank_corr: number;
+  };
+  accounting: {
+    total: number;
+    live_peers: number;
+    excluded: number;
+    pre_token_total: number;
+    watchlist: number;
+    early_radar: number;
+  };
 }
 
 const EXCLUDED_CATEGORIES = new Set([
@@ -274,21 +290,47 @@ function buildFarmPlan(p: SnapshotProtocol, ageDays: number, tier: 'watchlist' |
 export function buildRadar(snapshot: Snapshot): { board: RadarRow[]; radar: RadarPayload } {
   const watchlistSet = new Set(snapshot.watchlist);
 
-  // 1. Empirical peer multiples from live-token protocols in this exact snapshot
+  // 1. Fit global log-log OLS power-law: log10(mcap) = alpha + beta * log10(tvl)
+  //    MCap scales sub-linearly with TVL; category residuals (P25/P50/P75) capture sector premia.
   const liveProtocols = snapshot.protocols.filter(
     (p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 && (p.gecko_id !== null || p.symbol !== null),
   );
+
+  const fitOls = (subset: SnapshotProtocol[]) => {
+    const n = subset.length;
+    if (n < 2) return { alpha: 0, beta: 0.65 };
+    let sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (const p of subset) {
+      const x = Math.log10(p.tvl_usd);
+      const y = Math.log10(p.mcap_usd!);
+      sx += x; sy += y; sxx += x * x; sxy += x * y;
+    }
+    const denom = n * sxx - sx * sx;
+    const beta = denom > 1e-9 ? clamp((n * sxy - sx * sy) / denom, 0.25, 1.05) : 0.65;
+    const alpha = (sy - beta * sx) / n;
+    return { alpha, beta };
+  };
+  const globalOls = fitOls(liveProtocols);
+  const basePredMcap = (tvl: number, ols: { alpha: number; beta: number }) =>
+    Math.pow(10, ols.alpha + ols.beta * Math.log10(Math.max(1e5, tvl)));
 
   const allMultiples = liveProtocols.map((p) => clamp(p.mcap_usd! / p.tvl_usd, 0.03, 3.0));
   const globalP25 = round4(quantile(allMultiples, 0.25));
   const globalMedian = round4(quantile(allMultiples, 0.5));
   const globalP75 = round4(quantile(allMultiples, 0.75));
 
+  const allResiduals = liveProtocols.map((p) => clamp(p.mcap_usd! / basePredMcap(p.tvl_usd, globalOls), 0.15, 6.0));
+  const globalResP25 = round4(quantile(allResiduals, 0.25));
+  const globalResP50 = round4(quantile(allResiduals, 0.5));
+  const globalResP75 = round4(quantile(allResiduals, 0.75));
+
   const livePeersAll: PeerComp[] = [];
   const catPeers = new Map<string, PeerComp[]>();
+  const catResMap = new Map<string, number[]>();
   for (const p of liveProtocols) {
     const cat = p.category ?? 'Other';
     const mult = clamp(p.mcap_usd! / p.tvl_usd, 0.03, 3.0);
+    const res = clamp(p.mcap_usd! / basePredMcap(p.tvl_usd, globalOls), 0.15, 6.0);
     const comp: PeerComp = {
       slug: p.slug,
       name: p.name,
@@ -303,29 +345,38 @@ export function buildRadar(snapshot: Snapshot): { board: RadarRow[]; radar: Rada
     const list = catPeers.get(cat) ?? [];
     list.push(comp);
     catPeers.set(cat, list);
+    const rList = catResMap.get(cat) ?? [];
+    rList.push(res);
+    catResMap.set(cat, rList);
   }
   livePeersAll.sort((a, b) => b.mcap_usd - a.mcap_usd || a.slug.localeCompare(b.slug));
 
-  const catStatsMap = new Map<string, { p25: number; p50: number; p75: number; count: number; dispersion: number }>();
+  const catStatsMap = new Map<string, { p25: number; p50: number; p75: number; resP25: number; resP50: number; resP75: number; count: number; dispersion: number }>();
   for (const [cat, peers] of catPeers.entries()) {
     peers.sort((a, b) => b.tvl_usd - a.tvl_usd);
     const rawVals = peers.map((x) => x.multiple);
-    // Winsorize extreme category outliers using IQR bounds before computing medians
     const q1 = quantile(rawVals, 0.25);
     const q3 = quantile(rawVals, 0.75);
     const iqr = Math.max(0.05, q3 - q1);
     const vals = rawVals.map((v) => clamp(v, Math.max(0.03, q1 - 1.5 * iqr), Math.min(3.0, q3 + 1.5 * iqr)));
+    const rVals = catResMap.get(cat) ?? [1.0];
     const n = peers.length;
     const shrink = (raw: number, prior: number) => round4((n * raw + 3 * prior) / (n + 3));
     const p25 = shrink(quantile(vals, 0.25), globalP25);
     const p50 = shrink(quantile(vals, 0.5), globalMedian);
     const p75 = shrink(quantile(vals, 0.75), globalP75);
+    const resP25 = shrink(quantile(rVals, 0.25), globalResP25);
+    const resP50 = shrink(quantile(rVals, 0.5), globalResP50);
+    const resP75 = shrink(quantile(rVals, 0.75), globalResP75);
     catStatsMap.set(cat, {
       p25,
       p50,
       p75,
+      resP25,
+      resP50,
+      resP75,
       count: n,
-      dispersion: round4(p75 / Math.max(0.03, p25)),
+      dispersion: round4(resP75 / Math.max(0.15, resP25)),
     });
   }
 
@@ -358,17 +409,32 @@ export function buildRadar(snapshot: Snapshot): { board: RadarRow[]; radar: Rada
     const chainMult = round4(clamp(1 + 0.04 * Math.log2(Math.max(1, p.chains.length)), 1.0, 1.18));
 
     const factor = momentumMult * maturityMult * chainMult;
-    const effectiveMultiple = round4(peerMultiple * factor);
-    const impliedValue = Math.max(100_000, Math.round(p.tvl_usd * effectiveMultiple));
+    const olsBase = basePredMcap(p.tvl_usd, globalOls);
+    const resP25 = catInfo ? catInfo.resP25 : globalResP25;
+    const resP50 = catInfo ? catInfo.resP50 : globalResP50;
+    const resP75 = catInfo ? catInfo.resP75 : globalResP75;
+    const impliedValue = Math.max(100_000, Math.round(olsBase * resP50 * factor));
+    const effectiveMultiple = round4(impliedValue / Math.max(1, p.tvl_usd));
     const bearDrawdownHaircut = chg <= -10 ? 0.85 : 1.0;
-    const bearValue = Math.max(50_000, Math.round(p.tvl_usd * peerP25 * factor * bearDrawdownHaircut));
-    const bullValue = Math.max(impliedValue, Math.round(p.tvl_usd * peerP75 * factor));
+    const bearValue = Math.max(50_000, Math.round(olsBase * resP25 * factor * bearDrawdownHaircut));
+    const bullValue = Math.max(impliedValue, Math.round(olsBase * resP75 * factor));
 
     const modelConfidence: 'High' | 'Medium' | 'Low' =
       peerCount >= 5 && dispersionRatio <= 3.2 ? 'High' : peerCount >= 2 ? 'Medium' : 'Low';
     const airdropYieldPct = Math.round(clamp(((impliedValue * 0.075) / Math.max(1, p.tvl_usd)) * 100, 0.1, 45.0) * 10) / 10;
     const dilutionRisk: 'Low' | 'Medium' | 'High' =
       chg >= 20 || p.tvl_usd >= 500_000_000 ? 'High' : chg >= 8 || p.tvl_usd >= 100_000_000 ? 'Medium' : 'Low';
+    const tgeReadiness = Math.round(
+      clamp(
+        (tier === 'watchlist' ? 28 : 12) +
+          clamp((Math.log10(Math.max(1e6, p.tvl_usd)) - 6) * 14, 0, 32) +
+          clamp(Math.min(ageDays, 730) / 730 * 22, 0, 22) +
+          clamp((chg + 15) * 0.4, 0, 12) +
+          clamp(p.chains.length * 2, 0, 6),
+        10,
+        98,
+      ),
+    );
 
     const conviction: 'High' | 'Medium' | 'Speculative' =
       tier === 'watchlist' && ageDays >= 180
@@ -403,6 +469,7 @@ export function buildRadar(snapshot: Snapshot): { board: RadarRow[]; radar: Rada
       chain_mult: chainMult,
       effective_multiple: effectiveMultiple,
       conviction,
+      tge_readiness: tgeReadiness,
       model_confidence: modelConfidence,
       dispersion_ratio: dispersionRatio,
       airdrop_yield_pct: airdropYieldPct,
@@ -452,6 +519,64 @@ export function buildRadar(snapshot: Snapshot): { board: RadarRow[]; radar: Rada
     }))
     .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category));
 
+  // 4. Leave-One-Out Cross-Validation (LOO-CV) across all live-token peers (power-law OLS + category residual)
+  const loocvRatios: number[] = [];
+  const loocvPreds: number[] = [];
+  const loocvActuals: number[] = [];
+  for (let i = 0; i < liveProtocols.length; i++) {
+    const target = liveProtocols[i]!;
+    const train = liveProtocols.filter((_, j) => j !== i);
+    const looOls = fitOls(train);
+    const cat = target.category ?? 'Other';
+    const trainResSameCat = train
+      .filter((x) => (x.category ?? 'Other') === cat)
+      .map((x) => clamp(x.mcap_usd! / basePredMcap(x.tvl_usd, looOls), 0.15, 6.0));
+    const nCat = trainResSameCat.length;
+    const rawRes = nCat > 0 ? quantile(trainResSameCat, 0.5) : 1.0;
+    const shrunkRes = (nCat * rawRes + 3 * 1.0) / (nCat + 3);
+    const age = daysBetween(snapshot.as_of, target.listed_at);
+    const chg = target.change_7d ?? 0;
+    const mMult = clamp(1 + chg / 100, 0.8, 1.35);
+    const aMult = clamp(0.88 + 0.11 * Math.log10(Math.max(10, age) / 10), 0.88, 1.25);
+    const cMult = clamp(1 + 0.04 * Math.log2(Math.max(1, target.chains.length)), 1.0, 1.18);
+    const pred = Math.max(100_000, basePredMcap(target.tvl_usd, looOls) * shrunkRes * mMult * aMult * cMult);
+    const actual = target.mcap_usd!;
+    const ratio = pred >= actual ? pred / actual : actual / pred;
+    loocvRatios.push(ratio);
+    loocvPreds.push(pred);
+    loocvActuals.push(actual);
+  }
+  const rankOf = (arr: number[]) => {
+    const idx = arr.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v);
+    const out = new Array<number>(arr.length);
+    idx.forEach((x, r) => { out[x.i] = r + 1; });
+    return out;
+  };
+  const rP = rankOf(loocvPreds);
+  const rA = rankOf(loocvActuals);
+  const nLoo = loocvRatios.length;
+  let sumD2 = 0;
+  for (let i = 0; i < nLoo; i++) {
+    const d = rP[i]! - rA[i]!;
+    sumD2 += d * d;
+  }
+  const spearman = nLoo > 1 ? round4(1 - (6 * sumD2) / (nLoo * (nLoo * nLoo - 1))) : 0;
+  const calibration = {
+    loocv_n: nLoo,
+    median_error_ratio: Math.round(quantile(loocvRatios, 0.5) * 100) / 100,
+    within_2x_pct: nLoo > 0 ? Math.round((loocvRatios.filter((r) => r <= 2.0).length / nLoo) * 1000) / 10 : 0,
+    within_3x_pct: nLoo > 0 ? Math.round((loocvRatios.filter((r) => r <= 3.0).length / nLoo) * 1000) / 10 : 0,
+    rank_corr: Math.round(spearman * 1000) / 1000,
+  };
+  const accounting = {
+    total: snapshot.protocols.length,
+    live_peers: liveProtocols.length,
+    excluded: Math.max(0, snapshot.protocols.length - liveProtocols.length - candidates.length),
+    pre_token_total: candidates.length,
+    watchlist: watchlistProts.length,
+    early_radar: earlyProts.length,
+  };
+
   const radar: RadarPayload = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -469,6 +594,8 @@ export function buildRadar(snapshot: Snapshot): { board: RadarRow[]; radar: Rada
     rows: scored,
     live_peers: livePeersAll,
     live_peers_summary: livePeersSummary,
+    calibration,
+    accounting,
   };
 
   return { board: scored, radar };
